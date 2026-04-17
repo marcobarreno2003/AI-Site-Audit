@@ -137,7 +137,7 @@ The project runs on Vercel Hobby out of the box — no `vercel.json`, no runtime
 1. Push the repo to GitHub.
 2. Import it at [vercel.com/new](https://vercel.com/new). Framework preset auto-detects as Next.js.
 3. Add the three environment variables under **Settings → Environment Variables**:
-   - `OLLAMA_URL` — your Tailscale Funnel URL, e.g. `https://nitbox-server.<tailnet>.ts.net`
+   - `OLLAMA_URL` — your Tailscale Funnel URL, e.g. `https://<your-host>.<tailnet>.ts.net`
    - `OLLAMA_MODEL` — `gemma3:4b`
    - `PAGESPEED_API_KEY` — your Google PSI key
 4. Deploy. The `/api/*` routes run on the Node.js serverless runtime with `maxDuration = 60` (set in each route file), which fits inside Hobby tier.
