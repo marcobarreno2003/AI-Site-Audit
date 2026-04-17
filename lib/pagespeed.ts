@@ -100,6 +100,126 @@ export interface PageSpeedOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Structured error thrown by runPageSpeed when the PSI API returns a non-200.
+ * The API route surfaces `message` + `hint` to the UI so a sales user sees
+ * plain language, not "PageSpeed API 400: { error: { code: ... net::ERR_ABORTED"
+ * stack-looking garbage.
+ */
+export class PageSpeedError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public hint?: string,
+    public httpStatus: number = 502,
+  ) {
+    super(message);
+    this.name = "PageSpeedError";
+  }
+}
+
+/**
+ * Maps raw PSI API error bodies to the short user-facing messages. We match
+ * both the Lighthouse-level error codes (FAILED_DOCUMENT_REQUEST etc.) and the
+ * underlying Chromium net:: codes, because PSI sometimes only surfaces one.
+ */
+function mapPageSpeedError(status: number, body: string): {
+  code: string;
+  message: string;
+  hint?: string;
+  httpStatus: number;
+} {
+  let apiMessage = "";
+  try {
+    const parsed = JSON.parse(body);
+    apiMessage = parsed?.error?.message ?? "";
+  } catch {
+    // keep body as-is
+  }
+  const hay = apiMessage || body;
+
+  // Page didn't load — most common cause: login wall, bot protection, or the
+  // URL pointing at a non-public route.
+  if (/FAILED_DOCUMENT_REQUEST|net::ERR_ABORTED|net::ERR_BLOCKED/.test(hay)) {
+    return {
+      code: "FAILED_DOCUMENT_REQUEST",
+      message:
+        "This page could not be audited — it likely requires login or blocks automated scans.",
+      hint: "Try a public landing page, not an authenticated dashboard or deep link.",
+      httpStatus: 400,
+    };
+  }
+  if (/net::ERR_NAME_NOT_RESOLVED|DNS_FAILURE/.test(hay)) {
+    return {
+      code: "DNS_FAILURE",
+      message: "Domain not found.",
+      hint: "Check the URL spelling and that the site is live.",
+      httpStatus: 400,
+    };
+  }
+  if (/net::ERR_CONNECTION_REFUSED|net::ERR_CONNECTION_RESET|ERRORED_DOCUMENT_REQUEST/.test(hay)) {
+    return {
+      code: "CONNECTION_REFUSED",
+      message: "The server refused the connection or returned an HTTP error.",
+      hint: "Confirm the URL is publicly reachable from outside your network.",
+      httpStatus: 400,
+    };
+  }
+  if (/net::ERR_CERT|INSECURE_DOCUMENT_REQUEST/.test(hay)) {
+    return {
+      code: "INSECURE_DOCUMENT_REQUEST",
+      message: "The site has an invalid or expired SSL certificate.",
+      httpStatus: 400,
+    };
+  }
+  if (/net::ERR_TIMED_OUT|PROTOCOL_TIMEOUT/.test(hay)) {
+    return {
+      code: "PROTOCOL_TIMEOUT",
+      message: "The page took too long to load for Lighthouse.",
+      hint: "Try again — it may have been a transient issue.",
+      httpStatus: 408,
+    };
+  }
+  if (/NO_FCP|NO_LCP|NO_SPEEDLINE_FRAMES/.test(hay)) {
+    return {
+      code: "NO_FCP",
+      message: "Page loaded but never finished rendering within the timeout.",
+      hint: "Try again, or test a simpler page on the same domain.",
+      httpStatus: 400,
+    };
+  }
+  if (/NOT_HTML/.test(hay)) {
+    return {
+      code: "NOT_HTML",
+      message: "This URL does not point to an HTML page.",
+      hint: "Use a web page — not a PDF, image, or API endpoint.",
+      httpStatus: 400,
+    };
+  }
+  if (status === 429 || /rate.?limit|quota/i.test(hay)) {
+    return {
+      code: "RATE_LIMIT",
+      message: "PageSpeed rate limit hit.",
+      hint: "Try again in a minute.",
+      httpStatus: 429,
+    };
+  }
+  if (status === 403) {
+    return {
+      code: "FORBIDDEN",
+      message: "PageSpeed API rejected the request.",
+      hint: "Try again later — this is usually a transient quota issue.",
+      httpStatus: 502,
+    };
+  }
+  return {
+    code: "UNKNOWN",
+    message: "The audit service returned an error.",
+    hint: "Try again in a minute. If it persists, the target site may be unreachable.",
+    httpStatus: 502,
+  };
+}
+
 export async function runPageSpeed(url: string, opts: PageSpeedOptions = {}): Promise<PageSpeedMetrics> {
   const strategy: Strategy = opts.strategy ?? "mobile";
   const params = new URLSearchParams({ url, strategy });
@@ -113,7 +233,8 @@ export async function runPageSpeed(url: string, opts: PageSpeedOptions = {}): Pr
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw new Error(`PageSpeed API ${res.status}: ${body.slice(0, 300)}`);
+    const mapped = mapPageSpeedError(res.status, body);
+    throw new PageSpeedError(mapped.code, mapped.message, mapped.hint, mapped.httpStatus);
   }
   const data = await res.json();
   const lh = data.lighthouseResult;

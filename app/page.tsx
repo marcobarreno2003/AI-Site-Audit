@@ -116,7 +116,7 @@ export default function Home() {
   const [url, setUrl] = useState("https://vercel.com");
   const [strategy, setStrategy] = useState<"mobile" | "desktop">("mobile");
   const [phase, setPhase] = useState<Phase>("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
   const [metrics, setMetrics] = useState<PageSpeedMetrics | null>(null);
   const [summary, setSummary] = useState<string>("");
   const [recs, setRecs] = useState<Recommendation[]>([]);
@@ -166,7 +166,13 @@ export default function Home() {
           body: JSON.stringify({ url, strategy }),
         });
         const mData = await mRes.json();
-        if (!mRes.ok) throw new Error(mData.error ?? "Metrics failed");
+        if (!mRes.ok) {
+          // Surface the structured error (message + optional hint) from
+          // /api/metrics so the UI can render plain language, not a stack.
+          setError({ message: mData.error ?? "Audit failed", hint: mData.hint });
+          setPhase("error");
+          return;
+        }
         setMetrics(mData.metrics);
         setPhase("analyzing");
 
@@ -217,7 +223,7 @@ export default function Home() {
         setAuditedAt(new Date().toISOString());
         setPhase("done");
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Unknown error");
+        setError({ message: err instanceof Error ? err.message : "Unknown error" });
         setPhase("error");
       }
     },
@@ -249,7 +255,7 @@ export default function Home() {
       a.remove();
       URL.revokeObjectURL(objUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "PDF generation failed");
+      setError({ message: err instanceof Error ? err.message : "PDF generation failed" });
     } finally {
       setPdfBusy(false);
     }
@@ -270,11 +276,28 @@ export default function Home() {
         />
 
         {error && (
-          <div className="mx-auto mt-8 max-w-[1240px] border border-[color:var(--poor)] bg-[color:var(--paper)] px-5 py-4">
+          <div
+            className="mx-auto mt-8 max-w-[1240px] bg-[color:var(--paper)] px-5 py-4"
+            style={{
+              borderStyle: "solid",
+              borderColor: "var(--poor)",
+              borderTopWidth: 1,
+              borderRightWidth: 1,
+              borderBottomWidth: 1,
+              borderLeftWidth: 3,
+            }}
+          >
             <span className="label-ink" style={{ color: "var(--poor)" }}>
-              ERROR
+              AUDIT FAILED
             </span>
-            <p className="mt-2 text-sm">{error}</p>
+            <p className="mt-2 text-[14px] leading-snug text-[color:var(--ink)]">
+              {error.message}
+            </p>
+            {error.hint && (
+              <p className="mt-1 text-[13px] leading-snug text-[color:var(--muted)]">
+                {error.hint}
+              </p>
+            )}
           </div>
         )}
 

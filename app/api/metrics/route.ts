@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { runPageSpeed } from "@/lib/pagespeed";
+import { PageSpeedError, runPageSpeed } from "@/lib/pagespeed";
 import type { Strategy } from "@/types/audit";
 
 export const runtime = "nodejs";
@@ -39,6 +39,14 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ metrics });
   } catch (err) {
+    // PageSpeedError carries a user-facing message + optional hint. Pass both
+    // to the client so the UI can render a structured, non-technical error.
+    if (err instanceof PageSpeedError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, hint: err.hint },
+        { status: err.httpStatus },
+      );
+    }
     const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 502 });
   }
