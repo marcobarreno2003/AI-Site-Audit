@@ -17,11 +17,11 @@ The full pipeline runs on free-tier / self-hosted infrastructure — zero variab
        └────────────────────────────────────────────┘
 ```
 
-1. **`/api/metrics`** hits Google PageSpeed Insights v5 and extracts: category scores, core web vitals (LCP / CLS / TBT / FCP / SI), and the top opportunities sorted by potential savings.
+1. **`/api/metrics`** hits Google PageSpeed Insights v5 and extracts: category scores, core web vitals (LCP / CLS / TBT / FCP / SI), top opportunities sorted by potential savings, and a grouped issues list (on-page SEO / technical SEO / performance) built from every Lighthouse audit that did not pass.
 2. **`/api/analyze`** streams those raw metrics to a self-hosted Ollama model, grammar-constrained by a JSON Schema, and returns a summary + 5–7 prioritized recommendations.
 3. **`/api/warmup`** is called on page mount to pre-load the model into VRAM so the first real audit doesn't wait for a cold start.
 
-Splitting into two endpoints keeps each function under Cloudflare Pages' 30s limit while still letting the UI render PageSpeed scores before the LLM finishes thinking.
+Splitting the pipeline keeps each serverless function under Vercel's 60 s Hobby-tier limit while still letting the UI render PageSpeed scores before the LLM finishes thinking.
 
 ## Stack
 
@@ -32,8 +32,8 @@ Splitting into two endpoints keeps each function under Cloudflare Pages' 30s lim
 | Metrics | Google PageSpeed Insights API v5 (free tier) |
 | LLM runtime | [Ollama](https://ollama.com) on a home Ubuntu server |
 | LLM exposure | Tailscale Funnel (HTTPS, free, no domain required) |
-| Hosting (planned) | Cloudflare Pages (free tier) |
-| PDF export (planned) | `@react-pdf/renderer` |
+| Hosting | Vercel Hobby (free, 60 s function timeout, native Node runtime) |
+| PDF export | `@react-pdf/renderer` (client-side render, downloadable blob) |
 
 ## LLM decisions
 
@@ -111,24 +111,41 @@ This pulls three models across three warm runs each, then prints a summary table
 ```
 app/
   api/
-    metrics/   # PageSpeed fetch + parse
-    analyze/   # LLM streaming proxy
-    warmup/    # fire-and-forget model preload
-  page.tsx     # pipeline test harness (design pending)
+    metrics/           # PageSpeed fetch + parse (scores, vitals, opportunities, issues)
+    analyze/           # LLM streaming proxy (NDJSON events)
+    warmup/            # fire-and-forget model preload
+  page.tsx             # full UI: form, live status, score grid, issues table, recs
+  layout.tsx           # root layout + metadata
+  globals.css          # monochrome B1 design tokens + typography utilities
 lib/
-  pagespeed.ts # PageSpeed Insights v5 wrapper
-  ollama.ts    # Ollama chat client, schema, streaming, parsing
-  prompts.ts   # system prompt + user prompt builder
+  pagespeed.ts         # PageSpeed Insights v5 wrapper + issue extraction
+  ollama.ts            # Ollama chat client, schema, streaming, parsing
+  prompts.ts           # system prompt + grounded user prompt builder
+  incremental-parser.ts# incremental JSON parser (stream summary + recs as they arrive)
+  pdf-document.tsx     # @react-pdf monochrome audit document
 types/
-  audit.ts     # shared types (metrics, AI analysis, audit result)
+  audit.ts             # shared types (metrics, issues, AI analysis, audit result)
 scripts/
-  test-ollama.mjs     # single-shot smoke test
-  bench-models.mjs    # multi-model benchmark
+  test-ollama.mjs      # single-shot smoke test
+  bench-models.mjs     # multi-model benchmark
 ```
+
+## Deploying to Vercel
+
+The project runs on Vercel Hobby out of the box — no `vercel.json`, no runtime overrides, no edge-compat shims.
+
+1. Push the repo to GitHub.
+2. Import it at [vercel.com/new](https://vercel.com/new). Framework preset auto-detects as Next.js.
+3. Add the three environment variables under **Settings → Environment Variables**:
+   - `OLLAMA_URL` — your Tailscale Funnel URL, e.g. `https://nitbox-server.<tailnet>.ts.net`
+   - `OLLAMA_MODEL` — `gemma3:4b`
+   - `PAGESPEED_API_KEY` — your Google PSI key
+4. Deploy. The `/api/*` routes run on the Node.js serverless runtime with `maxDuration = 60` (set in each route file), which fits inside Hobby tier.
+
+Because Ollama lives on a home server exposed via Tailscale Funnel, the Vercel function reaches it over the public internet — no Vercel-side Tailscale is needed.
 
 ## Roadmap
 
-- Final UI (input form, streaming recommendation cards, phase tracker, skeleton states)
-- PDF export via `@react-pdf/renderer`
-- Deployment to Cloudflare Pages
 - Historical audit storage (Postgres on the same home server)
+- Per-IP rate limiting on `/api/metrics` before going fully public
+- Competitor-comparison mode (side-by-side audits of 2-3 URLs)

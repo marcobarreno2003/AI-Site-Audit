@@ -8,7 +8,8 @@ export const maxDuration = 30;
 // Called by the client on page mount so the first real audit hits a warm model.
 export async function POST() {
   const ollamaUrl = process.env.OLLAMA_URL;
-  const model = process.env.OLLAMA_MODEL ?? "qwen2.5:1.5b";
+  // Must match /api/analyze default or we prime the wrong model.
+  const model = process.env.OLLAMA_MODEL ?? "gemma3:4b";
   if (!ollamaUrl) return NextResponse.json({ ok: false, error: "OLLAMA_URL not set" }, { status: 500 });
 
   try {

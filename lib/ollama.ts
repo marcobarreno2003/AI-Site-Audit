@@ -1,5 +1,6 @@
-import type { AiAnalysis, PageSpeedMetrics } from "@/types/audit";
+import type { AiAnalysis, PageSpeedMetrics, Recommendation } from "@/types/audit";
 import { SYSTEM_PROMPT, buildUserPrompt } from "@/lib/prompts";
+import { IncrementalAnalysisParser } from "@/lib/incremental-parser";
 
 export interface OllamaOptions {
   baseUrl: string;
@@ -159,4 +160,36 @@ export async function analyzeMetrics(metrics: PageSpeedMetrics, opts: OllamaOpti
   let buf = "";
   for await (const chunk of streamAnalysis(metrics, opts)) buf += chunk;
   return parseAnalysis(buf);
+}
+
+/**
+ * Typed event stream consumed by the UI. Emits semantic events (summary,
+ * recommendation, done) rather than raw text deltas, so the frontend never
+ * touches partial JSON.
+ */
+export type AnalysisEvent =
+  | { type: "summary"; summary: string }
+  | { type: "recommendation"; index: number; rec: Recommendation }
+  | { type: "done"; full: AiAnalysis }
+  | { type: "error"; message: string };
+
+export async function* streamAnalysisEvents(
+  metrics: PageSpeedMetrics,
+  opts: OllamaOptions,
+): AsyncGenerator<AnalysisEvent, void, void> {
+  const parser = new IncrementalAnalysisParser();
+  let fullBuffer = "";
+  try {
+    for await (const delta of streamAnalysis(metrics, opts)) {
+      fullBuffer += delta;
+      for (const ev of parser.feed(delta)) {
+        yield ev;
+      }
+    }
+    // Final full parse — validates and normalizes the complete payload.
+    const full = parseAnalysis(fullBuffer);
+    yield { type: "done", full };
+  } catch (err) {
+    yield { type: "error", message: err instanceof Error ? err.message : "Unknown error" };
+  }
 }
